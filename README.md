@@ -6,7 +6,7 @@ A frictionless trackpad writing & drawing app. **Just glide to write — no clic
 
 ## Try it
 
-- **Live:** enable GitHub Pages for this repo (Settings → Pages → deploy from `main`/root), then open the published URL.
+- **Live:** https://ryan-zp.github.io/airdraw/
 - **Local:** download and open `index.html` in any modern browser. That's it.
 
 ## Gestures & controls
