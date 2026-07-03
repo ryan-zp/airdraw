@@ -49,6 +49,10 @@
   #mode.stop{background:#f4f1ee;color:#90908a;border-color:#e8e4dd;}
   #mode .sub{font-weight:400;font-size:11.5px;opacity:.8;}
 
+  #toast{position:fixed;top:74px;left:50%;transform:translateX(-50%) translateY(-6px);
+    background:#2f7d4d;color:#fff;font-size:13px;font-weight:500;padding:8px 16px;border-radius:999px;
+    box-shadow:0 4px 16px rgba(0,0,0,.18);z-index:60;opacity:0;pointer-events:none;transition:.18s;}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
   #hint{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);
     font-size:12.5px;color:var(--muted);opacity:.9;z-index:10;text-align:center;line-height:1.6;}
   kbd{background:#fff;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;
@@ -102,6 +106,7 @@
 <body>
 <canvas id="stage"></canvas>
 <div id="cur"><div id="brush"></div></div>
+<div id="toast"></div>
 
 <div id="ww" hidden>
   <div class="wwcard">
@@ -151,12 +156,16 @@
     <button class="tool" id="magic" title="Magic (M): press &amp; drag deletes whole strokes">Magic</button>
     <button class="tool" id="typebtn" title="Type / paste / draw (⌘V)">Type</button>
     <button class="tool" id="panbtn" title="Pan / zoom (H) — drag to move, pinch to zoom">Pan</button>
+    <button class="tool" id="linesbtn" title="Ruled lines (L)">Lines</button>
+    <input id="linegap" type="range" min="28" max="240" value="72" step="4" title="line spacing" style="width:64px" />
+    <input id="lineslant" type="range" min="-30" max="30" value="0" step="1" title="line slant" style="width:60px" />
   </div>
   <div class="sep"></div>
   <div class="grp">
     <button class="tool" id="undo" title="Undo (S / ↓)">Undo</button>
     <button class="tool" id="clear" title="Clear this drawing">Clear</button>
     <button class="tool" id="newdoc" title="Start a new drawing">+ New</button>
+    <button class="tool" id="snapbtn" title="Save a copy to your drawings and keep working on this one">Snapshot</button>
     <button class="tool" id="open" title="Open a saved drawing">Open</button>
     <button class="tool" id="png" title="Export as PNG image">PNG</button>
   </div>
@@ -170,7 +179,7 @@
   <span class="sub" id="modesub">just move to write · press &amp; drag to erase</span></div>
 
 <div id="hint">
-  glide to write · <b>tap a 2nd finger</b> to toggle draw / pen-up · <b>hold <kbd>space</kbd> + move to erase</b><br>
+  glide to write · <b>tap a 2nd finger</b> (or <kbd>N</kbd>) to toggle draw / pen-up · <b>hold <kbd>space</kbd> + move to erase</b><br>
   <kbd>←</kbd><kbd>→</kbd> resize · <kbd>H</kbd> pan/zoom (drag + pinch, two-finger scroll pans) · <kbd>⌘V</kbd> paste · <b>double-tap text to edit</b> · <kbd>S</kbd>/<kbd>↓</kbd> undo · <kbd>W</kbd>/<kbd>↑</kbd> redo
 </div>
 
@@ -188,6 +197,7 @@
   let strokes=[],redoStack=[],cur=null,lastPos=null;
   let view={s:1,x:0,y:0};     // pan/zoom: screen = world*s + (x,y)
   let panMode=false, panLast=null, screenPos={x:innerWidth/2,y:innerHeight/2};
+  let lined=false, lineGap=72, lineSlant=0;   // ruled "magic lines": spacing + slant (deg, +=rises right)
   function toWorld(sx,sy){ return {x:(sx-view.x)/view.s, y:(sy-view.y)/view.s}; }
 
   // ---------- rendering ----------
@@ -215,6 +225,12 @@
   function redraw(){
     ctx.setTransform(1,0,0,1,0,0); ctx.globalCompositeOperation='source-over';
     ctx.clearRect(0,0,cv.width,cv.height);
+    if(lined){ ctx.setTransform(dpr,0,0,dpr,0,0); ctx.strokeStyle='rgba(60,120,200,0.22)'; ctx.lineWidth=1;
+      const gap=Math.max(16,lineGap), W=innerWidth, H=innerHeight;
+      const off=Math.tan((lineSlant||0)*Math.PI/180)*W, span=Math.abs(off);  // vertical drop across the width
+      ctx.beginPath();
+      for(let c=-span; c<=H+span; c+=gap){ ctx.moveTo(0,c+0.5); ctx.lineTo(W,c-off+0.5); }
+      ctx.stroke(); }
     ctx.setTransform(dpr*view.s,0,0,dpr*view.s, view.x*dpr, view.y*dpr);  // apply pan/zoom
     for(const s of strokes) paintStroke(ctx,s,1);
     if(cur) paintStroke(ctx,cur,1);
@@ -303,7 +319,9 @@
     const w=toWorld(x,y); lastPos=w;
     if(spaceErase&&magic){ magicEraseAt(w.x,w.y); return; }            // erase whole strokes
     if(!spaceErase&&!penDown){ if(cur) endStroke(); return; }          // pen up: move only
-    if(!cur) beginStroke(w.x,w.y); else cur.pts.push({x:w.x,y:w.y});   // draw (or erase band if space)
+    if(!cur) beginStroke(w.x,w.y);
+    else { const p=cur.pts[cur.pts.length-1];                         // skip points too close (smaller files)
+      if(Math.hypot(w.x-p.x,w.y-p.y)>=1.3/view.s) cur.pts.push({x:w.x,y:w.y}); else return; }
     redraw();
   }
   // second-finger tap (or click / two-finger tap) toggles DRAW <-> PEN UP
@@ -325,6 +343,11 @@
   function resetView(){ view={s:1,x:0,y:0}; redraw(); paintCursor(); }
   function setPan(v){ panMode=v; panLast=null;
     document.getElementById('panbtn').classList.toggle('on',panMode); updateMode(); }
+  function reflectLines(){ document.getElementById('linesbtn').classList.toggle('on',lined);
+    document.getElementById('linegap').value=lineGap; document.getElementById('lineslant').value=lineSlant; }
+  function setLines(v){ lined=v; reflectLines(); redraw(); scheduleAutosave(); }
+  function setLineGap(v){ lineGap=v; if(!lined) setLines(true); else { redraw(); scheduleAutosave(); } }
+  function setLineSlant(v){ lineSlant=v; if(!lined) setLines(true); else { redraw(); scheduleAutosave(); } }
 
   // pinch to resize
   addEventListener('wheel',(e)=>{
@@ -343,33 +366,52 @@
   // ---------- persistence (multi-doc) ----------
   const DOCS='airdraw.docs.v1', CURRENT='airdraw.current.v1';
   let curId=null, curName='Untitled', autoTimer=0;
+  const r1=n=>Math.round(n*10)/10;   // 1-decimal rounding keeps quality, cuts storage size
   function cloneStrokes(arr){ return arr.map(s=>{
-    if(s.img!==undefined) return {img:s.img,x:s.x,y:s.y,w:s.w,h:s.h};
-    if(s.text!==undefined) return {text:s.text,x:s.x,y:s.y,font:s.font,color:s.color};
-    return {color:s.color,size:s.size,erase:!!s.erase,pts:s.pts.map(q=>({x:q.x,y:q.y}))}; }); }
+    if(s.img!==undefined) return {img:s.img,x:r1(s.x),y:r1(s.y),w:r1(s.w),h:r1(s.h)};
+    if(s.text!==undefined) return {text:s.text,x:r1(s.x),y:r1(s.y),font:s.font,color:s.color};
+    return {color:s.color,size:s.size,erase:!!s.erase,pts:s.pts.map(q=>({x:r1(q.x),y:r1(q.y)}))}; }); }
   function loadDocs(){ try{ return JSON.parse(localStorage.getItem(DOCS))||[]; }catch(e){ return []; } }
-  function saveDocs(d){ try{ localStorage.setItem(DOCS,JSON.stringify(d)); }catch(e){} }
+  let storageWarned=false;
+  function saveDocs(d){ try{ localStorage.setItem(DOCS,JSON.stringify(d)); storageWarned=false; return true; }
+    catch(e){ if(!storageWarned){ storageWarned=true; toast('⚠︎ Storage full — export PNG or delete old drawings'); } return false; } }
   function newId(){ return 'd'+Date.now()+'_'+Math.floor(Math.random()*1e6); }
   function setDocName(n){ curName=n||'Untitled'; const el=document.getElementById('doctitle'); if(el) el.textContent=curName; }
   function persistCurrent(){ if(!curId) return; const docs=loadDocs(); let d=docs.find(x=>x.id===curId);
     if(!d){ d={id:curId}; docs.push(d); }
-    d.name=curName; d.ts=Date.now(); d.w=innerWidth; d.h=innerHeight; d.strokes=cloneStrokes(strokes);
+    d.name=curName; d.ts=Date.now(); d.w=innerWidth; d.h=innerHeight; d.lined=lined; d.lineGap=lineGap; d.lineSlant=lineSlant; d.strokes=cloneStrokes(strokes);
     saveDocs(docs); try{ localStorage.setItem(CURRENT,curId); }catch(e){} }
   function scheduleAutosave(){ clearTimeout(autoTimer); autoTimer=setTimeout(persistCurrent,400); }
   function loadInto(d){ curId=d.id; setDocName(d.name); strokes=cloneStrokes(d.strokes||[]);
-    redoStack=[]; cur=null; view={s:1,x:0,y:0}; redraw(); try{ localStorage.setItem(CURRENT,curId); }catch(e){} }
+    lined=!!d.lined; lineGap=d.lineGap||72; lineSlant=d.lineSlant||0; reflectLines(); redoStack=[]; cur=null; view={s:1,x:0,y:0}; redraw(); try{ localStorage.setItem(CURRENT,curId); }catch(e){} }
   function newDrawing(){ persistCurrent(); curId=newId(); setDocName('Drawing '+(loadDocs().length+1));
     strokes=[]; redoStack=[]; cur=null; redraw(); persistCurrent(); hideLib(); }
   function openDoc(id){ persistCurrent(); const d=loadDocs().find(x=>x.id===id); if(!d) return; loadInto(d); hideLib(); }
+  // save a frozen copy into the library; keep working on the current drawing
+  let toastTimer=0;
+  function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),1400); }
+  function snapshot(){ endStroke(); persistCurrent();
+    const docs=loadDocs(), base=curName||'Untitled';
+    const re=new RegExp('^'+base.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+' copy (\\d+)$');
+    let k=1; docs.forEach(d=>{ const m=d.name&&d.name.match(re); if(m) k=Math.max(k,parseInt(m[1],10)+1); });
+    const name=base+' copy '+k;
+    docs.push({id:newId(), name, ts:Date.now(), w:innerWidth, h:innerHeight,
+      lined, lineGap, lineSlant, strokes:cloneStrokes(strokes)});
+    if(saveDocs(docs)) toast('Saved "'+name+'" to your drawings'); }   // saveDocs toasts its own error if full
   function renameDoc(){ const n=prompt('Drawing name:',curName); if(n===null) return; setDocName(n); persistCurrent(); }
   function delDoc(id){ let docs=loadDocs().filter(x=>x.id!==id); saveDocs(docs);
     if(id===curId){ const d=docs.slice().sort((a,b)=>b.ts-a.ts)[0];
       if(d) loadInto(d); else { curId=newId(); setDocName('Drawing 1'); strokes=[]; redoStack=[]; cur=null; redraw(); persistCurrent(); } }
     renderLib(); }
-  function initDocs(){ const docs=loadDocs(); let id=null; try{ id=localStorage.getItem(CURRENT); }catch(e){}
+  function initDocs(){ let docs=loadDocs();
+    try{ const c=docs.map(d=>({...d,strokes:cloneStrokes(d.strokes||[])}));   // compact older saves to reclaim space
+      localStorage.setItem(DOCS,JSON.stringify(c)); docs=c; }catch(e){}
+    let id=null; try{ id=localStorage.getItem(CURRENT); }catch(e){}
     const d=docs.find(x=>x.id===id)||docs.slice().sort((a,b)=>b.ts-a.ts)[0];
-    if(d){ curId=d.id; setDocName(d.name); strokes=cloneStrokes(d.strokes||[]); }
-    else { curId=newId(); setDocName('Drawing 1'); strokes=[]; persistCurrent(); } }
+    if(d){ curId=d.id; setDocName(d.name); strokes=cloneStrokes(d.strokes||[]); lined=!!d.lined; lineGap=d.lineGap||72; lineSlant=d.lineSlant||0; }
+    else { curId=newId(); setDocName('Drawing 1'); strokes=[]; persistCurrent(); }
+    reflectLines(); }
 
   function bboxOf(arr){ let a=Infinity,b=Infinity,c=-Infinity,e=-Infinity,has=false;
     const ext=(x,y)=>{ a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);e=Math.max(e,y);has=true; };
@@ -444,7 +486,7 @@
   function closeWW(){ document.getElementById('ww').hidden=true; editIndex=-1; }
 
   function flattenEditor(){
-    const s=2, out=document.createElement('canvas'); out.width=edW*s; out.height=edH*s;
+    const s=1, out=document.createElement('canvas'); out.width=edW*s; out.height=edH*s;
     const g=out.getContext('2d');
     const txt=wwinput.value;
     if(txt.trim()){ g.fillStyle=color; g.textBaseline='top'; g.font='600 '+(40*s)+"px 'Caveat','Comic Sans MS',cursive";
@@ -484,8 +526,10 @@
     else if(e.key==='w'||e.key==='W'||e.key==='ArrowUp'){ redo(); e.preventDefault(); }
     else if(e.key==='ArrowLeft'){ setSize(size-1); e.preventDefault(); }
     else if(e.key==='ArrowRight'){ setSize(size+1); e.preventDefault(); }
+    else if(e.key==='n'||e.key==='N'){ togglePen(); }   // same as a second-finger tap
     else if(e.key==='m'||e.key==='M'){ setMagic(!magic); }
     else if(e.key==='h'||e.key==='H'){ setPan(!panMode); }
+    else if(e.key==='l'||e.key==='L'){ setLines(!lined); }
     else if(e.key==='+'||e.key==='='){ zoomAt(screenPos.x,screenPos.y,1.2); e.preventDefault(); }
     else if(e.key==='-'||e.key==='_'){ zoomAt(screenPos.x,screenPos.y,1/1.2); e.preventDefault(); }
     else if(e.key==='0'){ resetView(); e.preventDefault(); }
@@ -515,9 +559,13 @@
   document.getElementById('magic').onclick=()=>setMagic(true);
   document.getElementById('typebtn').onclick=()=>openWW('');
   document.getElementById('panbtn').onclick=()=>setPan(!panMode);
+  document.getElementById('linesbtn').onclick=()=>setLines(!lined);
+  document.getElementById('linegap').addEventListener('input',e=>setLineGap(parseInt(e.target.value,10)));
+  document.getElementById('lineslant').addEventListener('input',e=>setLineSlant(parseInt(e.target.value,10)));
   document.getElementById('undo').onclick=undo;
   document.getElementById('clear').onclick=()=>{ strokes=[]; redoStack=[]; cur=null; redraw(); scheduleAutosave(); };
   document.getElementById('newdoc').onclick=newDrawing;
+  document.getElementById('snapbtn').onclick=snapshot;
   document.getElementById('doctitle').onclick=renameDoc;
   document.getElementById('open').onclick=showLib;
   document.getElementById('libnew').onclick=newDrawing;
